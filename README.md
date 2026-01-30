@@ -66,11 +66,13 @@ colibri generate [OPTIONS]
 ```
 
 **Options:**
-- `--manifest-path`: Path to dbt manifest.json (default: `target/manifest.json`)
-- `--catalog-path`: Path to dbt catalog.json (default: `target/catalog.json`)
-- `--output-dir`: Output directory (default: `dist/`)
+- `--manifest`: Path to dbt manifest.json (default: `target/manifest.json`)
+- `--catalog`: Path to dbt catalog.json (default: `target/catalog.json`)
+- `--output-dir`: Output directory for HTML/JSON (default: `dist/`)
+- `--light`: Excludes compiled SQL for smaller HTML file
+- `--csv`: Enable CSV export mode (see [CSV Export](#csv-export))
+- `--select`: Model selector for CSV export
 - `--help`: Show help message
-- `--light`: For very big dbt projects, excludes attributes like compiled SQL and returns smaller HTML file.
 
 ### Output Files
 
@@ -107,6 +109,92 @@ You can find the full example workflow at [`docs/github_pages_example.yml`](docs
 3. The result is available at your repository’s Pages URL.
 
 Gitlab has similar functionality. Other options are writing the file to a bucket and mount it into a web server container (nginx).
+
+### CSV Export
+
+Export column-level lineage for a single model to CSV format for integration with data catalogs, spreadsheets, or custom tooling.
+
+#### Basic Usage
+
+```bash
+# Export direct parent edges for a model
+colibri generate --csv --select dim_orders
+
+# Export full lineage paths
+colibri generate --csv --select dim_orders --csv-mode paths
+```
+
+#### CSV Export Options
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--csv` | false | Enable CSV export mode |
+| `--select` | (required) | Model selector (name, `tag:X`, or `path:X`) |
+| `--csv-out` | `dist/colibri_csv` | Output directory for CSV files |
+| `--csv-mode` | `edges` | Export mode: `edges` (direct parents) or `paths` (full lineage) |
+| `--path-strategy` | `shortest` | Path enumeration: `shortest` or `all` |
+| `--max-depth` | 25 | Maximum upstream hops for path expansion |
+| `--max-paths-per-column` | 50 | Safety cap for path enumeration |
+| `--run-id` | (none) | Optional identifier stored in CSV rows |
+
+#### Model Selectors
+
+The `--select` option supports:
+- **Exact name**: `--select dim_orders`
+- **Tag selector**: `--select tag:finance`
+- **Path selector**: `--select path:models/marts`
+
+The selector must resolve to exactly one model. If ambiguous, an error lists all matches.
+
+#### Output Files
+
+**Edges CSV** (`<model>__edges.csv`): One row per direct lineage edge
+
+| Column | Description |
+|--------|-------------|
+| `target_node_id` | dbt unique_id of target model |
+| `target_model` | Model name |
+| `target_column` | Target column name |
+| `source_node_id` | dbt unique_id of source |
+| `source_column` | Source column name |
+| `edge_type` | Lineage type: `pass-through`, `rename`, or `transformation` |
+
+**Paths CSV** (`<model>__paths.csv`): One row per lineage path per column
+
+| Column | Description |
+|--------|-------------|
+| `target_column` | Target column name |
+| `path` | Full lineage path (e.g., `stg_orders.id -> raw.orders.id`) |
+| `nearest_parents` | Direct parents (pipe-delimited) |
+| `root_sources` | Terminal sources with no upstream (pipe-delimited) |
+| `path_truncated` | `true` if path was truncated by caps |
+
+#### Azure DevOps Example
+
+```yaml
+trigger:
+  - main
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+steps:
+  - task: UsePythonVersion@0
+    inputs:
+      versionSpec: '3.11'
+
+  - script: |
+      pip install dbt-colibri
+      dbt compile
+      dbt docs generate
+      colibri generate --csv --select dim_orders --csv-mode paths --csv-out $(Build.ArtifactStagingDirectory)/lineage
+    displayName: 'Generate CSV Lineage'
+
+  - task: PublishBuildArtifacts@1
+    inputs:
+      pathToPublish: '$(Build.ArtifactStagingDirectory)/lineage'
+      artifactName: 'lineage-csv'
+```
 
 ## Technical Details
 
